@@ -89,9 +89,11 @@ void Error_Handler(void);
 #define LCD_RST_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
-#define ADDR_I2C_TOUCH 0x15
+#define ADDR_I2C_TOUCH       0x15
 #define ADDR_I2C_TOUCH_READ  0x2B
 #define ADDR_I2C_TOUCH_WRITE 0x2A
+
+extern volatile uint8_t g_b1_pressed_flag;
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

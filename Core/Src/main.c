@@ -203,7 +203,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
+  SEGGER_RTT_WriteString(0, RTT_CTRL_TEXT_RED "[FATAL] HAL Error_Handler!\r\n" RTT_CTRL_RESET);
   __disable_irq();
   while (1)
   {

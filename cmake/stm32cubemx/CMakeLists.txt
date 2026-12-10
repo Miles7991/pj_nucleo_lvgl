@@ -7,9 +7,6 @@ set(MX_Defines_Syms
 	STM32F411xE 
 	STM32_THREAD_SAFE_STRATEGY=4
     $<$<CONFIG:Debug>:DEBUG>
-
-    # add by hsy 
-    SCREENSTM
 )
 
 # STM32CubeMX generated include paths
@@ -25,15 +22,6 @@ set(MX_Include_Dirs
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Middlewares/Third_Party/FatFs/src
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Drivers/CMSIS/Device/ST/STM32F4xx/Include
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Drivers/CMSIS/Include
-    # Add by Hsy for RTT
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../RTT
-    # Add by Hsy for LCD
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Screen/Library/Config
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Screen/Library/Fonts
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Screen/Library/GUI
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Screen/Library/lcd
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Screen/lvgl
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Screen/lvgl/examples
 )
 
 # STM32CubeMX generated application sources
@@ -54,13 +42,6 @@ set(MX_Application_Src
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Core/Src/sysmem.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Core/Src/syscalls.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../startup_stm32f411xe.s
-    #Segger print
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../RTT/SEGGER_RTT.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../RTT/SEGGER_RTT_printf.c
-    # Add by Hsy for LCD
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Core/Src/lcd.c
-    # Add by Hsy for Touchpad
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../Core/Src/touchpad.c
 )
 
 # STM32 HAL/LL Drivers
@@ -115,20 +96,12 @@ set(MX_LINK_DIRS
 
 )
 
-# LCD Screen Library sources
-file(GLOB_RECURSE SCREEN_LIBRARY_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../../Screen/Library/*.c" )
-
-# LVGL Library sources
-file(GLOB_RECURSE LVGL_LIBRARY_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../../Screen/lvgl/*.c" )
-
 # Project static libraries
 set(MX_LINK_LIBS 
     STM32_Drivers
     ${TOOLCHAIN_LINK_LIBRARIES}
     FreeRTOS
 	FatFs
-    Screen          # add by hsy 
-	lvgl            # add by hsy 
 )
 # Interface library for includes and symbols
 add_library(stm32cubemx INTERFACE)
@@ -150,16 +123,6 @@ target_link_libraries(FreeRTOS PUBLIC stm32cubemx)
 add_library(FatFs OBJECT)
 target_sources(FatFs PRIVATE ${FatFs_Src})
 target_link_libraries(FatFs PUBLIC stm32cubemx)
-
-# Add by hsy for Screen
-add_library(Screen OBJECT)
-target_sources(Screen PRIVATE ${SCREEN_LIBRARY_SRC})
-target_link_libraries(Screen PUBLIC stm32cubemx)
-
-# Add by hsy for LVGL
-add_library(lvgl OBJECT)
-target_sources(lvgl PRIVATE ${LVGL_LIBRARY_SRC})
-target_link_libraries(lvgl PUBLIC stm32cubemx)
 
 # Add STM32CubeMX generated application sources to the project
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE ${MX_Application_Src})

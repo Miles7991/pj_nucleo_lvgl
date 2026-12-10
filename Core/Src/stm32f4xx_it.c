@@ -41,7 +41,7 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN PV */
-
+volatile uint8_t g_b1_pressed_flag = 0U;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -87,7 +87,7 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
-
+  SEGGER_RTT_WriteString(0, RTT_CTRL_TEXT_RED "[FATAL] HardFault!\r\n" RTT_CTRL_RESET);
   /* USER CODE END HardFault_IRQn 0 */
   while (1)
   {
@@ -102,7 +102,7 @@ void HardFault_Handler(void)
 void MemManage_Handler(void)
 {
   /* USER CODE BEGIN MemoryManagement_IRQn 0 */
-
+  SEGGER_RTT_WriteString(0, RTT_CTRL_TEXT_RED "[FATAL] MemManageFault!\r\n" RTT_CTRL_RESET);
   /* USER CODE END MemoryManagement_IRQn 0 */
   while (1)
   {
@@ -117,7 +117,7 @@ void MemManage_Handler(void)
 void BusFault_Handler(void)
 {
   /* USER CODE BEGIN BusFault_IRQn 0 */
-
+  SEGGER_RTT_WriteString(0, RTT_CTRL_TEXT_RED "[FATAL] BusFault!\r\n" RTT_CTRL_RESET);
   /* USER CODE END BusFault_IRQn 0 */
   while (1)
   {
@@ -132,7 +132,7 @@ void BusFault_Handler(void)
 void UsageFault_Handler(void)
 {
   /* USER CODE BEGIN UsageFault_IRQn 0 */
-
+  SEGGER_RTT_WriteString(0, RTT_CTRL_TEXT_RED "[FATAL] UsageFault!\r\n" RTT_CTRL_RESET);
   /* USER CODE END UsageFault_IRQn 0 */
   while (1)
   {
@@ -234,16 +234,21 @@ void EXTI15_10_IRQHandler(void)
 /* USER CODE BEGIN 1 */
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-  static uint8_t brightness = 50;
-  if(GPIO_Pin == TP_INT_Pin)
+  static uint32_t s_last_b1_tick = 0U;
+
+  if (GPIO_Pin == TP_INT_Pin)
   {
     cst816d_touch_int_cb();
   }
-  else if(GPIO_Pin == B1_Pin)
+  else if (GPIO_Pin == B1_Pin)
   {
-    SEGGER_RTT_WriteString(0, "B1_Pin pressed.\r\n");
-    DEV_SetBacklight(brightness);
-    brightness= (brightness+10)%100;
+    /* 200ms software debounce; defer actual UI/backlight work to LVGL task */
+    uint32_t now = HAL_GetTick();
+    if ((now - s_last_b1_tick) >= 200U)
+    {
+      s_last_b1_tick = now;
+      g_b1_pressed_flag = 1U;
+    }
   }
 }
 /* USER CODE END 1 */

@@ -1,59 +1,62 @@
 #include "lcd.h"
-#include "FreeRTOS.h"
-#include "cmsis_os2.h"
-#include "task.h"
-#include "main.h"
-#include "cmsis_os.h"
+#include "DEV_Config.h"
 
-#include "SEGGER_RTT.h"
+#define LCD_DRAW_BUF_LINES   24U
 
-static lv_display_t * lcd_disp;
+static lv_display_t *lcd_disp = NULL;
 static volatile bool disp_flush_enabled = true;
 
-
-
-// 刷新显示
-static void disp_flush(lv_display_t * disp_drv, const lv_area_t * area, uint8_t * px_map)
+static void disp_flush(lv_display_t *disp_drv, const lv_area_t *area, uint8_t *px_map)
 {
-    if(disp_flush_enabled) {
-        /* Use the driver function to flush the buffer */
-        st7789_flush(area->x1, area->y1, area->x2, area->y2, (uint16_t *)px_map);
+    if (!disp_flush_enabled) {
+        lv_display_flush_ready(disp_drv);
+        return;
     }
 
-    /* IMPORTANT!!!
-     * Inform the graphics library that you are ready with the flushing */
-    lv_display_flush_ready(disp_drv);
+    /* Start asynchronous DMA transfer; LVGL waits via disp_flush_wait when needed */
+    bool async_started = st7789_flush_async((uint16_t)area->x1, (uint16_t)area->y1,
+                                            (uint16_t)area->x2, (uint16_t)area->y2,
+                                            (const uint16_t *)px_map);
+    if (!async_started) {
+        lv_display_flush_ready(disp_drv);
+    }
+}
+
+static void disp_flush_wait(lv_display_t *disp_drv)
+{
+    (void)disp_drv;
+    DEV_SPI_WaitLcdDmaDone();
 }
 
 void lv_port_display_init(void)
 {
-    // 初始化显示
     st7789_init();
-    /* Create the LVGL display object and the ST7789 LCD display driver */
+
     lcd_disp = lv_display_create(ST7789_WIDTH, ST7789_HEIGHT);
     lv_display_set_color_format(lcd_disp, LV_COLOR_FORMAT_RGB565_SWAPPED);
     lv_display_set_flush_cb(lcd_disp, disp_flush);
-	lv_display_set_rotation(lcd_disp, LV_DISPLAY_ROTATION_0);
+    lv_display_set_flush_wait_cb(lcd_disp, disp_flush_wait);
+    lv_display_set_rotation(lcd_disp, LV_DISPLAY_ROTATION_0);
 
-    /* Example: two dynamically allocated buffers for partial rendering */
-    uint8_t * buf1 = NULL;
-    uint8_t * buf2 = NULL;
+    /* Two partial draw buffers for true CPU+DMA double buffering */
+    uint32_t buf_size = (uint32_t)ST7789_WIDTH * LCD_DRAW_BUF_LINES *
+                        lv_color_format_get_size(lv_display_get_color_format(lcd_disp));
 
-    uint32_t buf_size = ST7789_WIDTH * ST7789_HEIGHT / 10 * lv_color_format_get_size(lv_display_get_color_format(
-                                                                                              lcd_disp));
-
-    buf1 = lv_malloc(buf_size);
-    if(buf1 == NULL) {
-        LV_LOG_ERROR("display draw buffer malloc failed");
+    uint8_t *buf1 = lv_malloc(buf_size);
+    if (buf1 == NULL) {
+        LV_LOG_ERROR("display draw buffer 1 malloc failed");
         return;
     }
 
-    buf2 = lv_malloc(buf_size);
-    if(buf2 == NULL) {
-        LV_LOG_ERROR("display buffer malloc failed");
-        lv_free(buf1);
-        return;
+    uint8_t *buf2 = lv_malloc(buf_size);
+    if (buf2 == NULL) {
+        LV_LOG_WARN("display draw buffer 2 malloc failed, falling back to single buffer");
     }
+
     lv_display_set_buffers(lcd_disp, buf1, buf2, buf_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+}
 
+lv_display_t *lv_port_get_display(void)
+{
+    return lcd_disp;
 }

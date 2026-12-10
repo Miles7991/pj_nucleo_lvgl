@@ -1,153 +1,193 @@
 /*****************************************************************************
-* | File      	:   DEV_Config.c
-* | Author      :   Waveshare team
+* | File        :   DEV_Config.c
+* | Author      :   Waveshare team (Refactored for STM32F411 + FreeRTOS)
 * | Function    :   Hardware underlying interface
-* | Info        :
-*----------------
-* |	This version:   V2.0
-* | Date        :   2019-07-08
-* | Info        :   Basic version
-*
 ******************************************************************************/
 #include "DEV_Config.h"
 #include "SEGGER_RTT.h"
 #include "i2c.h"
-#include "main.h"
-#include "stm32f4xx_hal_spi.h"
-#include "tim.h"
 #include "spi.h"
-#include "stm32f4xx_hal_tim.h"
+#include "tim.h"
 #include "cmsis_os.h"
-extern osMutexId_t spi2_mutex;
-int INT_PIN;
+
+#define DEV_SPI_TIMEOUT_MS   100U
+#define DEV_I2C_TIMEOUT_MS   50U
+
+/* ISR-safe binary semaphores for SPI2 sharing & async LCD DMA completion */
+static osSemaphoreId_t s_spi2_bus_sem = NULL;
+static osSemaphoreId_t s_lcd_dma_done_sem = NULL;
+static volatile bool   s_lcd_dma_active = false;
+static uint8_t         s_backlight_pct = 50U;
+
+void DEV_SPI_SyncInit(void)
+{
+    if (s_spi2_bus_sem == NULL) {
+        s_spi2_bus_sem = osSemaphoreNew(1U, 1U, NULL);
+    }
+    if (s_lcd_dma_done_sem == NULL) {
+        s_lcd_dma_done_sem = osSemaphoreNew(1U, 0U, NULL);
+    }
+}
+
+void DEV_SPI_BusLock(void)
+{
+    if (s_spi2_bus_sem != NULL) {
+        osSemaphoreAcquire(s_spi2_bus_sem, osWaitForever);
+    }
+}
+
+void DEV_SPI_BusUnlock(void)
+{
+    if (s_spi2_bus_sem != NULL) {
+        osSemaphoreRelease(s_spi2_bus_sem);
+    }
+}
 
 /**
- * @brief 设置背光亮度
- * 
- * 该函数通过设置PWM占空比来控制设备的背光亮度
- * 
- * @param Value 亮度值，范围为0-99，0表示最暗，99表示最亮
- * @return 无返回值
- * 
- * @note 函数使用TIM3的通道4来控制PWM输出
- * @note 亮度值超过99时会输出错误信息
+ * @brief Set backlight brightness (0..100%)
  */
 void DEV_SetBacklight(UWORD Value)
 {
-	// 设置PWM占空比，控制背光亮度
-    if (Value <= 99) {
-      // 计算PWM比较值（0-999）
-      uint32_t compare_value = (Value * CYCLE_MAX) / 100;
-      
-      // 设置PWM占空比
-      __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_4, compare_value);
+    if (Value > 100U) {
+        Value = 100U;
     }
-    else
-    {
-        SEGGER_RTT_WriteString(0,RTT_CTRL_TEXT_RED"Value out of range(0-99)\r\n"RTT_CTRL_RESET);
-    }
+    s_backlight_pct = (uint8_t)Value;
+
+    uint32_t compare_value = ((uint32_t)Value * CYCLE_MAX) / 100U;
+    __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_4, compare_value);
 }
 
-/*****************************************
-                GPIO
-*****************************************/
-
-void DEV_GPIO_Mode(UWORD Pin, UWORD Mode)
+uint8_t DEV_GetBacklight(void)
 {
-    // 暂时不用，CubeMX已经初始化了
+    return s_backlight_pct;
 }
 
-/**
- * delay x ms
-**/
 void DEV_Delay_ms(UDOUBLE xms)
 {
-    osDelay(xms);
+    if (osKernelGetState() == osKernelRunning) {
+        osDelay(xms);
+    } else {
+        HAL_Delay(xms);
+    }
 }
 
 static void DEV_GPIO_Init(void)
 {
-    // 已经在 MX_GPIO_Init 中初始化了
-    
     LCD_CS_1;
-
     HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_4);
+    DEV_SetBacklight(s_backlight_pct);
 }
-/******************************************************************************
-function:	Module Initialize, the library and initialize the pins, SPI protocol
-parameter:
-Info:
-******************************************************************************/
+
 UBYTE DEV_ModuleInit(void)
 {
-	DEV_GPIO_Init();
-
+    DEV_SPI_SyncInit();
+    DEV_GPIO_Init();
     return 0;
 }
 
 void DEV_SPI_WriteByte(uint8_t Value)
 {
-
-    if (spi2_mutex != NULL) osMutexAcquire(spi2_mutex, osWaitForever);
+    DEV_SPI_BusLock();
     LCD_CS_0;
-    // HAL_SPI_Transmit(&hspi2, &Value, 1, HAL_MAX_DELAY);
-    HAL_SPI_Transmit_DMA(&hspi2, &Value, 1);
-    // 等待DMA传输完成
-    while (HAL_SPI_GetState(&hspi2) != HAL_SPI_STATE_READY);
+    HAL_SPI_Transmit(&hspi2, &Value, 1U, DEV_SPI_TIMEOUT_MS);
     LCD_CS_1;
-    if (spi2_mutex != NULL) osMutexRelease(spi2_mutex);
+    DEV_SPI_BusUnlock();
 }
 
-void DEV_SPI_Write_nByte(uint8_t *pData, uint32_t Len)
+void DEV_SPI_Write_nByte(const uint8_t *pData, uint32_t Len)
 {
-    if (spi2_mutex != NULL) osMutexAcquire(spi2_mutex, osWaitForever);
-    // 发送数据 记得先拉低CS
+    if (pData == NULL || Len == 0U) {
+        return;
+    }
+
+    DEV_SPI_BusLock();
     LCD_CS_0;
-    // HAL_SPI_Transmit(&hspi2, pData, Len, HAL_MAX_DELAY);
-    HAL_SPI_Transmit_DMA(&hspi2, pData, Len);
-    // 等待DMA传输完成
-    while (HAL_SPI_GetState(&hspi2) != HAL_SPI_STATE_READY);
+
+    while (Len > 0U) {
+        uint16_t chunk = (Len > 65535U) ? 65535U : (uint16_t)Len;
+        HAL_SPI_Transmit(&hspi2, (uint8_t *)pData, chunk, DEV_SPI_TIMEOUT_MS);
+        pData += chunk;
+        Len -= chunk;
+    }
+
     LCD_CS_1;
-    if (spi2_mutex != NULL) osMutexRelease(spi2_mutex);
+    DEV_SPI_BusUnlock();
 }
 
-/******************************************************************************
-function:	I2C Function initialization and transfer
-parameter:
-Info:
-******************************************************************************/
+bool DEV_SPI_StartLcdDma(const uint8_t *pData, uint16_t Len)
+{
+    if (pData == NULL || Len == 0U) {
+        return false;
+    }
+
+    s_lcd_dma_active = true;
+    if (HAL_SPI_Transmit_DMA(&hspi2, (uint8_t *)pData, Len) != HAL_OK) {
+        s_lcd_dma_active = false;
+        return false;
+    }
+    return true;
+}
+
+void DEV_SPI_WaitLcdDmaDone(void)
+{
+    if (s_lcd_dma_done_sem != NULL) {
+        osSemaphoreAcquire(s_lcd_dma_done_sem, osWaitForever);
+    } else {
+        while (s_lcd_dma_active) {
+            /* Fallback before RTOS init */
+        }
+    }
+}
+
+void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi)
+{
+    if (hspi == &hspi2 && s_lcd_dma_active) {
+        s_lcd_dma_active = false;
+        LCD_CS_1;
+        if (s_spi2_bus_sem != NULL) {
+            osSemaphoreRelease(s_spi2_bus_sem);
+        }
+        if (s_lcd_dma_done_sem != NULL) {
+            osSemaphoreRelease(s_lcd_dma_done_sem);
+        }
+    }
+}
+
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
+{
+    if (hspi == &hspi2 && s_lcd_dma_active) {
+        s_lcd_dma_active = false;
+        LCD_CS_1;
+        if (s_spi2_bus_sem != NULL) {
+            osSemaphoreRelease(s_spi2_bus_sem);
+        }
+        if (s_lcd_dma_done_sem != NULL) {
+            osSemaphoreRelease(s_lcd_dma_done_sem);
+        }
+    }
+}
+
 void DEV_I2C_Init(uint8_t Add)
 {
-    //cubeMX已经初始化了
+    (void)Add;
 }
 
-
-
-
-void I2C_Write_nByte(uint16_t Reg_addr, uint8_t* value,uint32_t Length)
+bool I2C_Write_nByte(uint16_t Reg_addr, const uint8_t *value, uint32_t Length)
 {
-    HAL_I2C_Mem_Write(&hi2c3, ADDR_I2C_TOUCH_WRITE, Reg_addr, I2C_MEMADD_SIZE_8BIT, value, Length, HAL_MAX_DELAY);
-
-
+    return (HAL_I2C_Mem_Write(&hi2c3, ADDR_I2C_TOUCH_WRITE, Reg_addr,
+                              I2C_MEMADD_SIZE_8BIT, (uint8_t *)value,
+                              (uint16_t)Length, DEV_I2C_TIMEOUT_MS) == HAL_OK);
 }
 
-void I2C_Read_nByte(uint8_t Reg_addr, uint8_t* value,uint32_t Length)
+bool I2C_Read_nByte(uint8_t Reg_addr, uint8_t *value, uint32_t Length)
 {
-    HAL_I2C_Mem_Read(&hi2c3, ADDR_I2C_TOUCH_READ, Reg_addr, I2C_MEMADD_SIZE_8BIT, value, Length, HAL_MAX_DELAY);
+    return (HAL_I2C_Mem_Read(&hi2c3, ADDR_I2C_TOUCH_READ, Reg_addr,
+                             I2C_MEMADD_SIZE_8BIT, value,
+                             (uint16_t)Length, DEV_I2C_TIMEOUT_MS) == HAL_OK);
 }
 
-
-
-
-
-/******************************************************************************
-function:	Module exits, closes SPI and BCM2835 library
-parameter:
-Info:
-******************************************************************************/
 void DEV_ModuleExit(void)
 {
     HAL_I2C_DeInit(&hi2c3);
     HAL_SPI_DeInit(&hspi2);
-
 }

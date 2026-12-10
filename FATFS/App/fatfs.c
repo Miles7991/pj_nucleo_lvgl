@@ -45,7 +45,10 @@ void MX_FATFS_Init(void)
 DWORD get_fattime(void)
 {
   /* USER CODE BEGIN get_fattime */
-  return 0;
+  /* Valid fixed FAT timestamp (2026-04-01 00:00:00) since no RTC is configured */
+  return ((DWORD)(2026 - 1980) << 25)
+       | ((DWORD)4 << 21)
+       | ((DWORD)1 << 16);
   /* USER CODE END get_fattime */
 }
 

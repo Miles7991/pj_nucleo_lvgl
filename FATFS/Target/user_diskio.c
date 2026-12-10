@@ -2,7 +2,7 @@
 /**
  ******************************************************************************
   * @file    user_diskio.c
-  * @brief   This file includes a diskio driver skeleton to be completed by the user.
+  * @brief   SPI SD Card DiskIO driver for FatFs (STM32F411 + FreeRTOS)
   ******************************************************************************
   * @attention
   *
@@ -17,19 +17,6 @@
   */
  /* USER CODE END Header */
 
-#ifdef USE_OBSOLETE_USER_CODE_SECTION_0
-/*
- * Warning: the user section 0 is no more in use (starting from CubeMx version 4.16.0)
- * To be suppressed in the future.
- * Kept to ensure backward compatibility with previous CubeMx versions when
- * migrating projects.
- * User code previously added there should be copied in the new user sections before
- * the section contents can be deleted.
- */
-/* USER CODE BEGIN 0 */
-/* USER CODE END 0 */
-#endif
-
 /* USER CODE BEGIN DECL */
 
 /* Includes ------------------------------------------------------------------*/
@@ -37,11 +24,18 @@
 #include "ff_gen_drv.h"
 #include "main.h"
 #include "spi.h"
+#include "DEV_Config.h"
 
-/* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
-#define SD_CS_LOW()     HAL_GPIO_WritePin(SD_CS_GPIO_Port, SD_CS_Pin, GPIO_PIN_RESET)
-#define SD_CS_HIGH()    HAL_GPIO_WritePin(SD_CS_GPIO_Port, SD_CS_Pin, GPIO_PIN_SET)
+#define SD_CS_LOW()             HAL_GPIO_WritePin(SD_CS_GPIO_Port, SD_CS_Pin, GPIO_PIN_RESET)
+#define SD_CS_HIGH()            HAL_GPIO_WritePin(SD_CS_GPIO_Port, SD_CS_Pin, GPIO_PIN_SET)
+
+#define SD_SPI_TIMEOUT_MS       100U
+#define SD_WAIT_READY_MS        200U
+#define SD_DATA_TOKEN_MS        200U
+#define SD_INIT_ACMD41_MS       500U
+#define SD_CMD0_MAX_RETRY       5U
+#define SD_BULK_CHUNK_SIZE      64U
 
 /* SD Card Commands */
 #define CMD0    0   /* GO_IDLE_STATE */
@@ -66,12 +60,20 @@
 #define SD_TYPE_V2HC    0x04
 
 /* Private variables ---------------------------------------------------------*/
-/* 用于同步访问SPI2，确保在多线程环境下安全操作*/
-extern osMutexId_t spi2_mutex;
-
-/* Disk status */
 static volatile DSTATUS Stat = STA_NOINIT;
 static uint8_t CardType = 0;
+
+/* Constant 0xFF buffer in Flash for fast bulk SPI reads */
+static const uint8_t s_spi_dummy_ff[SD_BULK_CHUNK_SIZE] = {
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+};
 
 /* USER CODE END DECL */
 
@@ -104,15 +106,17 @@ Diskio_drvTypeDef  USER_Driver =
 static uint8_t SPI_ReadWriteByte(uint8_t data)
 {
     uint8_t rx_data = 0xFF;
-    HAL_SPI_TransmitReceive(&hspi2, &data, &rx_data, 1, HAL_MAX_DELAY);
+    HAL_SPI_TransmitReceive(&hspi2, &data, &rx_data, 1U, SD_SPI_TIMEOUT_MS);
     return rx_data;
 }
 
-static uint8_t SD_WaitReady(void)
+static uint8_t SD_WaitReady(uint32_t timeout_ms)
 {
-    uint32_t timeout = 500000;
+    uint32_t start = HAL_GetTick();
     while (SPI_ReadWriteByte(0xFF) != 0xFF) {
-        if (--timeout == 0) return 1;
+        if ((HAL_GetTick() - start) >= timeout_ms) {
+            return 1;
+        }
     }
     return 0;
 }
@@ -121,14 +125,14 @@ static void SD_Deselect(void)
 {
     SD_CS_HIGH();
     SPI_ReadWriteByte(0xFF);
-    if (spi2_mutex != NULL) osMutexRelease(spi2_mutex);
+    DEV_SPI_BusUnlock();
 }
 
 static uint8_t SD_Select(void)
 {
-    if (spi2_mutex != NULL) osMutexAcquire(spi2_mutex, osWaitForever);
+    DEV_SPI_BusLock();
     SD_CS_LOW();
-    if (SD_WaitReady() != 0) {
+    if (SD_WaitReady(SD_WAIT_READY_MS) != 0) {
         SD_Deselect();
         return 1;
     }
@@ -137,26 +141,32 @@ static uint8_t SD_Select(void)
 
 static uint8_t SD_SendCmd(uint8_t cmd, uint32_t arg, uint8_t crc)
 {
+    uint8_t frame[6];
     uint8_t res;
     uint8_t n;
 
-    if (cmd != CMD12) {
-        if (SD_WaitReady()) return 0xFF;
+    if (cmd != CMD12 && cmd != CMD0) {
+        if (SD_WaitReady(SD_WAIT_READY_MS) != 0) {
+            return 0xFF;
+        }
     }
 
-    SPI_ReadWriteByte(cmd | 0x40);
-    SPI_ReadWriteByte(arg >> 24);
-    SPI_ReadWriteByte(arg >> 16);
-    SPI_ReadWriteByte(arg >> 8);
-    SPI_ReadWriteByte(arg);
-    SPI_ReadWriteByte(crc);
+    frame[0] = (uint8_t)(cmd | 0x40U);
+    frame[1] = (uint8_t)(arg >> 24);
+    frame[2] = (uint8_t)(arg >> 16);
+    frame[3] = (uint8_t)(arg >> 8);
+    frame[4] = (uint8_t)(arg);
+    frame[5] = crc;
+    HAL_SPI_Transmit(&hspi2, frame, 6U, SD_SPI_TIMEOUT_MS);
 
-    if (cmd == CMD12) SPI_ReadWriteByte(0xFF);
+    if (cmd == CMD12) {
+        SPI_ReadWriteByte(0xFF);
+    }
 
-    n = 10;
+    n = 10U;
     do {
         res = SPI_ReadWriteByte(0xFF);
-    } while ((res & 0x80) && --n);
+    } while ((res & 0x80U) && --n);
 
     return res;
 }
@@ -164,43 +174,59 @@ static uint8_t SD_SendCmd(uint8_t cmd, uint32_t arg, uint8_t crc)
 static uint8_t SD_ReceiveData(uint8_t *buff, uint32_t len)
 {
     uint8_t res;
-    uint32_t timeout = 200000;
+    uint32_t start = HAL_GetTick();
 
     do {
         res = SPI_ReadWriteByte(0xFF);
-    } while (res != 0xFE && --timeout);
+        if (res == 0xFE) {
+            break;
+        }
+    } while ((HAL_GetTick() - start) < SD_DATA_TOKEN_MS);
 
-    if (res != 0xFE) return 1;
-
-    while (len--) {
-        *buff++ = SPI_ReadWriteByte(0xFF);
+    if (res != 0xFE) {
+        return 1;
     }
 
-    SPI_ReadWriteByte(0xFF); // CRC
+    /* Fast chunked SPI receive instead of byte-by-byte HAL overhead */
+    while (len > 0U) {
+        uint16_t chunk = (len > SD_BULK_CHUNK_SIZE) ? SD_BULK_CHUNK_SIZE : (uint16_t)len;
+        if (HAL_SPI_TransmitReceive(&hspi2, (uint8_t *)s_spi_dummy_ff, buff, chunk, SD_SPI_TIMEOUT_MS) != HAL_OK) {
+            return 1;
+        }
+        buff += chunk;
+        len -= chunk;
+    }
+
+    SPI_ReadWriteByte(0xFF); /* Discard 16-bit CRC */
     SPI_ReadWriteByte(0xFF);
 
     return 0;
 }
 
+#if _USE_WRITE == 1
 static uint8_t SD_SendBlock(const uint8_t *buff, uint8_t token)
 {
     uint8_t res;
-    uint16_t i;
 
-    if (SD_WaitReady()) return 1;
+    if (SD_WaitReady(SD_WAIT_READY_MS) != 0) {
+        return 1;
+    }
 
     SPI_ReadWriteByte(token);
     if (token != 0xFD) {
-        for (i = 0; i < 512; i++) {
-            SPI_ReadWriteByte(buff[i]);
+        if (HAL_SPI_Transmit(&hspi2, (uint8_t *)buff, 512U, SD_SPI_TIMEOUT_MS) != HAL_OK) {
+            return 1;
         }
-        SPI_ReadWriteByte(0xFF); // CRC
+        SPI_ReadWriteByte(0xFF); /* Dummy CRC */
         SPI_ReadWriteByte(0xFF);
         res = SPI_ReadWriteByte(0xFF);
-        if ((res & 0x1F) != 0x05) return 1;
+        if ((res & 0x1FU) != 0x05U) {
+            return 1;
+        }
     }
     return 0;
 }
+#endif
 
 /**
   * @brief  Initializes a Drive
@@ -208,64 +234,100 @@ static uint8_t SD_SendBlock(const uint8_t *buff, uint8_t token)
   * @retval DSTATUS: Operation status
   */
 DSTATUS USER_initialize (
-	BYTE pdrv           /* Physical drive nmuber to identify the drive */
+    BYTE pdrv           /* Physical drive number to identify the drive */
 )
 {
   /* USER CODE BEGIN INIT */
     uint8_t n, cmd, ty, ocr[4];
-    uint32_t i;
+    uint32_t saved_prescaler;
 
     if (pdrv) return STA_NOINIT;
 
-    if (spi2_mutex != NULL) osMutexAcquire(spi2_mutex, osWaitForever);
+    DEV_SPI_BusLock();
 
-    // Slow clock for initialization
+    saved_prescaler = hspi2.Init.BaudRatePrescaler;
+
+    /* Slow clock (~164 kHz from 42 MHz PCLK1) for SD card identification */
     hspi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_256;
     HAL_SPI_Init(&hspi2);
 
     SD_CS_HIGH();
-    for (n = 10; n; n--) SPI_ReadWriteByte(0xFF);
+    for (n = 10U; n > 0U; n--) {
+        SPI_ReadWriteByte(0xFF);
+    }
 
     SD_CS_LOW();
     ty = 0;
-    if (SD_SendCmd(CMD0, 0, 0x95) == 1) {
-        if (SD_SendCmd(CMD8, 0x1AA, 0x87) == 1) {
-            for (n = 0; n < 4; n++) ocr[n] = SPI_ReadWriteByte(0xFF);
+
+    /* Quick CMD0 probe: fail fast (<10ms) if no SD card is inserted */
+    uint8_t cmd0_res = 0xFF;
+    for (n = 0; n < SD_CMD0_MAX_RETRY; n++) {
+        cmd0_res = SD_SendCmd(CMD0, 0, 0x95);
+        if (cmd0_res == 1U) {
+            break;
+        }
+    }
+
+    if (cmd0_res == 1U) {
+        uint32_t init_start = HAL_GetTick();
+        if (SD_SendCmd(CMD8, 0x1AA, 0x87) == 1U) {
+            /* SDv2 */
+            for (n = 0; n < 4U; n++) ocr[n] = SPI_ReadWriteByte(0xFF);
             if (ocr[2] == 0x01 && ocr[3] == 0xAA) {
-                for (i = 10000; i && SD_SendCmd(CMD55, 0, 0) <= 1 && SD_SendCmd(CMD41, 1UL << 30, 0); i--);
-                if (i && SD_SendCmd(CMD58, 0, 0) == 0) {
-                    for (n = 0; n < 4; n++) ocr[n] = SPI_ReadWriteByte(0xFF);
-                    ty = (ocr[0] & 0x40) ? SD_TYPE_V2HC : SD_TYPE_V2;
+                while ((HAL_GetTick() - init_start) < SD_INIT_ACMD41_MS) {
+                    if (SD_SendCmd(CMD55, 0, 0) <= 1U && SD_SendCmd(CMD41, 1UL << 30, 0) == 0U) {
+                        if (SD_SendCmd(CMD58, 0, 0) == 0U) {
+                            for (n = 0; n < 4U; n++) ocr[n] = SPI_ReadWriteByte(0xFF);
+                            ty = (ocr[0] & 0x40U) ? SD_TYPE_V2HC : SD_TYPE_V2;
+                        }
+                        break;
+                    }
                 }
             }
         } else {
-            if (SD_SendCmd(CMD55, 0, 0) <= 1 && SD_SendCmd(CMD41, 0, 0) <= 1) {
-                ty = SD_TYPE_V1; cmd = CMD41;
+            /* SDv1 or MMCv3 */
+            if (SD_SendCmd(CMD55, 0, 0) <= 1U && SD_SendCmd(CMD41, 0, 0) <= 1U) {
+                ty = SD_TYPE_V1;
+                cmd = CMD41;
             } else {
-                ty = SD_TYPE_V1; cmd = CMD1;
+                ty = SD_TYPE_V1;
+                cmd = CMD1;
             }
-            for (i = 10000; i && SD_SendCmd(cmd, 0, 0); i--);
-            if (!i || SD_SendCmd(CMD16, 512, 0) != 0) ty = 0;
+            uint8_t ready = 0;
+            while ((HAL_GetTick() - init_start) < SD_INIT_ACMD41_MS) {
+                if (cmd == CMD41) {
+                    if (SD_SendCmd(CMD55, 0, 0) <= 1U && SD_SendCmd(CMD41, 0, 0) == 0U) {
+                        ready = 1;
+                        break;
+                    }
+                } else {
+                    if (SD_SendCmd(CMD1, 0, 0) == 0U) {
+                        ready = 1;
+                        break;
+                    }
+                }
+            }
+            if (!ready || SD_SendCmd(CMD16, 512, 0) != 0U) {
+                ty = 0;
+            }
         }
     }
     CardType = ty;
-    
+
     SD_CS_HIGH();
     SPI_ReadWriteByte(0xFF);
 
+    /* Restore original high-speed SPI2 clock (21 MHz at PCLK1=42MHz with PRESCALER_2) */
+    hspi2.Init.BaudRatePrescaler = saved_prescaler;
+    HAL_SPI_Init(&hspi2);
+
     if (ty) {
         Stat &= ~STA_NOINIT;
-        // High clock for data transfer (e.g. 21MHz for 84MHz fPCLK)
-        hspi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_4;
-        HAL_SPI_Init(&hspi2);
     } else {
         Stat |= STA_NOINIT;
-        // Restore speed for other devices even on failure
-        hspi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_4;
-        HAL_SPI_Init(&hspi2);
     }
 
-    if (spi2_mutex != NULL) osMutexRelease(spi2_mutex);
+    DEV_SPI_BusUnlock();
 
     return Stat;
   /* USER CODE END INIT */
@@ -277,7 +339,7 @@ DSTATUS USER_initialize (
   * @retval DSTATUS: Operation status
   */
 DSTATUS USER_status (
-	BYTE pdrv       /* Physical drive number to identify the drive */
+    BYTE pdrv       /* Physical drive number to identify the drive */
 )
 {
   /* USER CODE BEGIN STATUS */
@@ -288,17 +350,12 @@ DSTATUS USER_status (
 
 /**
   * @brief  Reads Sector(s)
-  * @param  pdrv: Physical drive number (0..)
-  * @param  *buff: Data buffer to store read data
-  * @param  sector: Sector address (LBA)
-  * @param  count: Number of sectors to read (1..128)
-  * @retval DRESULT: Operation result
   */
 DRESULT USER_read (
-	BYTE pdrv,      /* Physical drive nmuber to identify the drive */
-	BYTE *buff,     /* Data buffer to store read data */
-	DWORD sector,   /* Sector address in LBA */
-	UINT count      /* Number of sectors to read */
+    BYTE pdrv,
+    BYTE *buff,
+    DWORD sector,
+    UINT count
 )
 {
   /* USER CODE BEGIN READ */
@@ -322,7 +379,7 @@ DRESULT USER_read (
             SD_SendCmd(CMD12, 0, 0);
         }
     }
-    
+
     SD_Deselect();
 
     return count ? RES_ERROR : RES_OK;
@@ -331,18 +388,13 @@ DRESULT USER_read (
 
 /**
   * @brief  Writes Sector(s)
-  * @param  pdrv: Physical drive number (0..)
-  * @param  *buff: Data to be written
-  * @param  sector: Sector address (LBA)
-  * @param  count: Number of sectors to write (1..128)
-  * @retval DRESULT: Operation result
   */
 #if _USE_WRITE == 1
 DRESULT USER_write (
-	BYTE pdrv,          /* Physical drive nmuber to identify the drive */
-	const BYTE *buff,   /* Data to be written */
-	DWORD sector,       /* Sector address in LBA */
-	UINT count          /* Number of sectors to write */
+    BYTE pdrv,
+    const BYTE *buff,
+    DWORD sector,
+    UINT count
 )
 {
   /* USER CODE BEGIN WRITE */
@@ -358,8 +410,11 @@ DRESULT USER_write (
             count = 0;
         }
     } else {
-        if (CardType & SD_TYPE_V2) SD_SendCmd(CMD55, 0, 0);
-        SD_SendCmd(CMD23, count, 0);
+        /* ACMD23 pre-erase for all SD card versions (V1, V2, V2HC) */
+        if (CardType & (SD_TYPE_V1 | SD_TYPE_V2 | SD_TYPE_V2HC)) {
+            SD_SendCmd(CMD55, 0, 0);
+            SD_SendCmd(CMD23, count, 0);
+        }
         if (SD_SendCmd(CMD25, sector, 0) == 0) {
             do {
                 if (SD_SendBlock(buff, 0xFC)) break;
@@ -368,7 +423,7 @@ DRESULT USER_write (
             if (SD_SendBlock(0, 0xFD)) count = 1;
         }
     }
-    
+
     SD_Deselect();
 
     return count ? RES_ERROR : RES_OK;
@@ -378,16 +433,12 @@ DRESULT USER_write (
 
 /**
   * @brief  I/O control operation
-  * @param  pdrv: Physical drive number (0..)
-  * @param  cmd: Control code
-  * @param  *buff: Buffer to send/receive control data
-  * @retval DRESULT: Operation result
   */
 #if _USE_IOCTL == 1
 DRESULT USER_ioctl (
-	BYTE pdrv,      /* Physical drive nmuber (0..) */
-	BYTE cmd,       /* Control code */
-	void *buff      /* Buffer to send/receive control data */
+    BYTE pdrv,
+    BYTE cmd,
+    void *buff
 )
 {
   /* USER CODE BEGIN IOCTL */
@@ -403,15 +454,15 @@ DRESULT USER_ioctl (
     res = RES_ERROR;
     switch (cmd) {
         case CTRL_SYNC:
-            if (SD_WaitReady() == 0) res = RES_OK;
+            if (SD_WaitReady(SD_WAIT_READY_MS) == 0) res = RES_OK;
             break;
 
         case GET_SECTOR_COUNT:
             if ((SD_SendCmd(CMD9, 0, 0) == 0) && (SD_ReceiveData(csd, 16) == 0)) {
-                if ((csd[0] >> 6) == 1) { // SDHC
+                if ((csd[0] >> 6) == 1) { /* SDHC */
                     csize = csd[9] + ((uint32_t)csd[8] << 8) + ((uint32_t)(csd[7] & 63) << 16) + 1;
                     *(DWORD*)buff = csize << 10;
-                } else { // SDV1 or SDV2
+                } else { /* SDV1 or SDV2 */
                     n = (csd[5] & 15) + ((csd[10] & 128) >> 7) + ((csd[9] & 3) << 1) + 2;
                     csize = (csd[8] >> 6) + ((uint16_t)csd[7] << 2) + ((uint16_t)(csd[6] & 3) << 10) + 1;
                     *(DWORD*)buff = csize << (n - 9);
@@ -441,4 +492,3 @@ DRESULT USER_ioctl (
   /* USER CODE END IOCTL */
 }
 #endif /* _USE_IOCTL == 1 */
-
