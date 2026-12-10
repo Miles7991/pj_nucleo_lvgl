@@ -55,6 +55,10 @@ void  DEV_SPI_Write_nByte(const uint8_t *pData, uint32_t Len);
 bool  DEV_SPI_StartLcdDma(const uint8_t *pData, uint16_t Len);
 void  DEV_SPI_WaitLcdDmaDone(void);
 
+/* Separate async DMA completion channel for direct 3D/arcade strip blits */
+bool  DEV_SPI_StartUserDma(const uint8_t *pData, uint16_t Len);
+void  DEV_SPI_WaitUserDmaDone(void);
+
 /* I2C touch helpers */
 void  DEV_I2C_Init(uint8_t Add);
 bool  I2C_Write_nByte(uint16_t Reg_addr, const uint8_t *value, uint32_t Length);

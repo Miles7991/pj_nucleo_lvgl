@@ -16,8 +16,11 @@ void st7789_clear(uint16_t color);
 /* Synchronous flush */
 void st7789_flush(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint16_t y_end, const uint16_t *color);
 
-/* Asynchronous DMA flush: returns true if DMA started (wait via DEV_SPI_WaitLcdDmaDone), false if completed synchronously */
+/* Asynchronous DMA flush for LVGL display driver */
 bool st7789_flush_async(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint16_t y_end, const uint16_t *color);
+
+/* Asynchronous DMA flush for direct 3D/arcade strip blits (wait via DEV_SPI_WaitUserDmaDone) */
+bool st7789_flush_user_async(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint16_t y_end, const uint16_t *color);
 
 void st7789_set_windows(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint16_t y_end);
 void st7789_write_cmd(uint8_t cmd);

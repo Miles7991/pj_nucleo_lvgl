@@ -8,7 +8,7 @@
 
 #define APP_SCORE_FILENAME  "SCORES.TXT"
 
-static volatile bool   s_sd_mounted = false;
+static volatile bool    s_sd_mounted = false;
 static app_highscores_t s_scores = {0};
 
 static void app_storage_load_from_sd(void)
@@ -28,17 +28,13 @@ static void app_storage_load_from_sd(void)
     if (f_read(&file, buf, sizeof(buf) - 1U, &br) == FR_OK && br > 0U) {
         buf[br] = '\0';
         char *p;
-        if ((p = strstr(buf, "2048=")) != NULL) {
-            uint32_t v = (uint32_t)strtoul(p + 5, NULL, 10);
-            if (v > s_scores.best_2048) s_scores.best_2048 = v;
+        if ((p = strstr(buf, "MAZE3D=")) != NULL) {
+            uint32_t v = (uint32_t)strtoul(p + 7, NULL, 10);
+            if (v > s_scores.best_maze3d) s_scores.best_maze3d = v;
         }
-        if ((p = strstr(buf, "BREAKOUT=")) != NULL) {
-            uint32_t v = (uint32_t)strtoul(p + 9, NULL, 10);
-            if (v > s_scores.best_breakout) s_scores.best_breakout = v;
-        }
-        if ((p = strstr(buf, "SNAKE=")) != NULL) {
-            uint32_t v = (uint32_t)strtoul(p + 6, NULL, 10);
-            if (v > s_scores.best_snake) s_scores.best_snake = v;
+        if ((p = strstr(buf, "SHOOTER=")) != NULL) {
+            uint32_t v = (uint32_t)strtoul(p + 8, NULL, 10);
+            if (v > s_scores.best_shooter) s_scores.best_shooter = v;
         }
     }
 
@@ -49,17 +45,16 @@ static void app_storage_save_to_sd(void)
 {
     FIL file;
     UINT bw = 0;
-    char buf[96];
+    char buf[80];
 
     if (!s_sd_mounted) {
         return;
     }
 
     int len = snprintf(buf, sizeof(buf),
-                       "2048=%lu\r\nBREAKOUT=%lu\r\nSNAKE=%lu\r\n",
-                       (unsigned long)s_scores.best_2048,
-                       (unsigned long)s_scores.best_breakout,
-                       (unsigned long)s_scores.best_snake);
+                       "MAZE3D=%lu\r\nSHOOTER=%lu\r\n",
+                       (unsigned long)s_scores.best_maze3d,
+                       (unsigned long)s_scores.best_shooter);
     if (len <= 0) {
         return;
     }
@@ -105,26 +100,18 @@ void app_storage_get_scores(app_highscores_t *out)
     }
 }
 
-void app_storage_update_2048(uint32_t score)
+void app_storage_update_maze3d(uint32_t level)
 {
-    if (score > s_scores.best_2048) {
-        s_scores.best_2048 = score;
+    if (level > s_scores.best_maze3d) {
+        s_scores.best_maze3d = level;
         app_storage_save_to_sd();
     }
 }
 
-void app_storage_update_breakout(uint32_t score)
+void app_storage_update_shooter(uint32_t score)
 {
-    if (score > s_scores.best_breakout) {
-        s_scores.best_breakout = score;
-        app_storage_save_to_sd();
-    }
-}
-
-void app_storage_update_snake(uint32_t score)
-{
-    if (score > s_scores.best_snake) {
-        s_scores.best_snake = score;
+    if (score > s_scores.best_shooter) {
+        s_scores.best_shooter = score;
         app_storage_save_to_sd();
     }
 }

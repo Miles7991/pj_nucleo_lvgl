@@ -233,7 +233,9 @@ void st7789_flush(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint16_t y
     DEV_SPI_BusUnlock();
 }
 
-bool st7789_flush_async(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint16_t y_end, const uint16_t *color)
+static bool st7789_flush_dma_common(uint16_t x_start, uint16_t y_start,
+                                    uint16_t x_end, uint16_t y_end,
+                                    const uint16_t *color, bool use_user_channel)
 {
     uint32_t width = (uint32_t)(x_end - x_start + 1U);
     uint32_t height = (uint32_t)(y_end - y_start + 1U);
@@ -245,7 +247,9 @@ bool st7789_flush_async(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint
 
     if (size <= 65535U) {
         LCD_DC_1;
-        if (DEV_SPI_StartLcdDma((const uint8_t *)color, (uint16_t)size)) {
+        bool ok = use_user_channel ? DEV_SPI_StartUserDma((const uint8_t *)color, (uint16_t)size)
+                                   : DEV_SPI_StartLcdDma((const uint8_t *)color, (uint16_t)size);
+        if (ok) {
             /* CS release & bus unlock happen in HAL_SPI_TxCpltCallback */
             return true;
         }
@@ -256,6 +260,16 @@ bool st7789_flush_async(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint
     LCD_CS_1;
     DEV_SPI_BusUnlock();
     return false;
+}
+
+bool st7789_flush_async(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint16_t y_end, const uint16_t *color)
+{
+    return st7789_flush_dma_common(x_start, y_start, x_end, y_end, color, false);
+}
+
+bool st7789_flush_user_async(uint16_t x_start, uint16_t y_start, uint16_t x_end, uint16_t y_end, const uint16_t *color)
+{
+    return st7789_flush_dma_common(x_start, y_start, x_end, y_end, color, true);
 }
 
 void st7789_clear(uint16_t color)

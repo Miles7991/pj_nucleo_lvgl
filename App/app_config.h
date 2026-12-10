@@ -3,7 +3,7 @@
 
 /* Application mode options */
 #define APP_MODE_DEMO           0   /* Original LVGL + SD Card Demo (bug-fixed) */
-#define APP_MODE_MINI_HUB       1   /* Mini Game & Tool Hub (2048, Breakout, Snake, Tools) */
+#define APP_MODE_MINI_HUB       1   /* Hardcore 3D Hub (3D Maze, Space Shooter, 3D & FX, Tools) */
 
 /*
  * Master application selector:

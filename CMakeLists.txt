@@ -80,11 +80,12 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/touchpad.c
     # Application layer
     ${CMAKE_CURRENT_SOURCE_DIR}/App/app_storage.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/app_gfx.c
     ${CMAKE_CURRENT_SOURCE_DIR}/App/app_demo.c
     ${CMAKE_CURRENT_SOURCE_DIR}/App/app_launcher.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/App/app_game_2048.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/App/app_game_breakout.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/App/app_game_snake.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/app_game_maze3d.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/app_game_shooter.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/App/app_3d_sandbox.c
     ${CMAKE_CURRENT_SOURCE_DIR}/App/app_tools.c
 )
 

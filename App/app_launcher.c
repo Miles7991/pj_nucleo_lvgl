@@ -4,9 +4,9 @@
 #if (APP_ACTIVE_MODE == APP_MODE_MINI_HUB)
 
 #include "app_storage.h"
-#include "app_game_2048.h"
-#include "app_game_breakout.h"
-#include "app_game_snake.h"
+#include "app_game_maze3d.h"
+#include "app_game_shooter.h"
+#include "app_3d_sandbox.h"
 #include "app_tools.h"
 #include "DEV_Config.h"
 #include "lvgl.h"
@@ -14,9 +14,9 @@
 typedef enum {
     HUB_PAGE_NONE = 0,
     HUB_PAGE_HOME,
-    HUB_PAGE_2048,
-    HUB_PAGE_BREAKOUT,
-    HUB_PAGE_SNAKE,
+    HUB_PAGE_MAZE3D,
+    HUB_PAGE_SHOOTER,
+    HUB_PAGE_SANDBOX,
     HUB_PAGE_TOOLS,
 } hub_page_t;
 
@@ -26,9 +26,8 @@ static lv_obj_t   *s_sd_badge = NULL;
 static lv_obj_t   *s_sd_badge_lbl = NULL;
 static lv_obj_t   *s_bl_slider = NULL;
 static lv_obj_t   *s_bl_val_lbl = NULL;
-static lv_obj_t   *s_card_sub_2048 = NULL;
-static lv_obj_t   *s_card_sub_breakout = NULL;
-static lv_obj_t   *s_card_sub_snake = NULL;
+static lv_obj_t   *s_card_sub_maze = NULL;
+static lv_obj_t   *s_card_sub_shooter = NULL;
 
 static void close_current_page(void)
 {
@@ -38,10 +37,10 @@ static void close_current_page(void)
     }
 
     switch (s_cur_page) {
-        case HUB_PAGE_2048:     app_game_2048_close();     break;
-        case HUB_PAGE_BREAKOUT: app_game_breakout_close(); break;
-        case HUB_PAGE_SNAKE:    app_game_snake_close();    break;
-        case HUB_PAGE_TOOLS:    app_tools_close();         break;
+        case HUB_PAGE_MAZE3D:   app_game_maze3d_close();  break;
+        case HUB_PAGE_SHOOTER:  app_game_shooter_close(); break;
+        case HUB_PAGE_SANDBOX:  app_3d_sandbox_close();   break;
+        case HUB_PAGE_TOOLS:    app_tools_close();        break;
         default: break;
     }
 
@@ -49,9 +48,8 @@ static void close_current_page(void)
     s_sd_badge_lbl = NULL;
     s_bl_slider = NULL;
     s_bl_val_lbl = NULL;
-    s_card_sub_2048 = NULL;
-    s_card_sub_breakout = NULL;
-    s_card_sub_snake = NULL;
+    s_card_sub_maze = NULL;
+    s_card_sub_shooter = NULL;
 
     lv_obj_clean(lv_screen_active());
     s_cur_page = HUB_PAGE_NONE;
@@ -74,14 +72,12 @@ static void refresh_home_status(void)
 
     app_highscores_t sc;
     app_storage_get_scores(&sc);
-    if (s_card_sub_2048 != NULL) {
-        lv_label_set_text_fmt(s_card_sub_2048, "Best: %lu", (unsigned long)sc.best_2048);
+    if (s_card_sub_maze != NULL) {
+        uint32_t lv = (sc.best_maze3d > 0U) ? sc.best_maze3d : 1U;
+        lv_label_set_text_fmt(s_card_sub_maze, "Best: Lv.%lu", (unsigned long)lv);
     }
-    if (s_card_sub_breakout != NULL) {
-        lv_label_set_text_fmt(s_card_sub_breakout, "Best: %lu", (unsigned long)sc.best_breakout);
-    }
-    if (s_card_sub_snake != NULL) {
-        lv_label_set_text_fmt(s_card_sub_snake, "Best: %lu", (unsigned long)sc.best_snake);
+    if (s_card_sub_shooter != NULL) {
+        lv_label_set_text_fmt(s_card_sub_shooter, "Best: %lu", (unsigned long)sc.best_shooter);
     }
 }
 
@@ -97,17 +93,17 @@ static void open_page_cb(lv_event_t *e)
     close_current_page();
 
     switch (target) {
-        case HUB_PAGE_2048:
-            s_cur_page = HUB_PAGE_2048;
-            app_game_2048_open();
+        case HUB_PAGE_MAZE3D:
+            s_cur_page = HUB_PAGE_MAZE3D;
+            app_game_maze3d_open();
             break;
-        case HUB_PAGE_BREAKOUT:
-            s_cur_page = HUB_PAGE_BREAKOUT;
-            app_game_breakout_open();
+        case HUB_PAGE_SHOOTER:
+            s_cur_page = HUB_PAGE_SHOOTER;
+            app_game_shooter_open();
             break;
-        case HUB_PAGE_SNAKE:
-            s_cur_page = HUB_PAGE_SNAKE;
-            app_game_snake_open();
+        case HUB_PAGE_SANDBOX:
+            s_cur_page = HUB_PAGE_SANDBOX;
+            app_3d_sandbox_open();
             break;
         case HUB_PAGE_TOOLS:
             s_cur_page = HUB_PAGE_TOOLS;
@@ -146,9 +142,8 @@ static lv_obj_t *create_app_card(lv_obj_t *parent, int32_t x, int32_t y,
     lv_obj_set_style_shadow_width(card, 0, 0);
     lv_obj_add_event_cb(card, open_page_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)page);
 
-    /* Accent icon pill */
     lv_obj_t *badge = lv_obj_create(card);
-    lv_obj_set_size(badge, 40, 32);
+    lv_obj_set_size(badge, 46, 30);
     lv_obj_align(badge, LV_ALIGN_TOP_MID, 0, 2);
     lv_obj_set_style_bg_color(badge, lv_color_hex(accent_hex), 0);
     lv_obj_set_style_border_width(badge, 0, 0);
@@ -162,14 +157,12 @@ static lv_obj_t *create_app_card(lv_obj_t *parent, int32_t x, int32_t y,
     lv_obj_set_style_text_color(ic, lv_color_hex(0x0F172A), 0);
     lv_obj_center(ic);
 
-    /* App title */
     lv_obj_t *lbl = lv_label_create(card);
     lv_label_set_text(lbl, title);
     lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(lbl, lv_color_hex(0xF8FAFC), 0);
     lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 12);
 
-    /* Subtitle (Best score or info) */
     lv_obj_t *sub = lv_label_create(card);
     lv_label_set_text(sub, subtitle);
     lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
@@ -203,7 +196,7 @@ void app_launcher_show_home(void)
     lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *title = lv_label_create(bar);
-    lv_label_set_text(title, "NUCLEO HUB");
+    lv_label_set_text(title, "NUCLEO 3D HUB");
     lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0x38BDF8), 0);
     lv_obj_align(title, LV_ALIGN_LEFT_MID, 0, 0);
@@ -220,14 +213,14 @@ void app_launcher_show_home(void)
     lv_obj_set_style_text_font(s_sd_badge_lbl, &lv_font_montserrat_12, 0);
     lv_obj_center(s_sd_badge_lbl);
 
-    /* 2x2 App Cards */
-    create_app_card(scr, 10,  46, 0xF59E0B, "2048", "2048",     "Best: 0",
-                    HUB_PAGE_2048, &s_card_sub_2048);
-    create_app_card(scr, 124, 46, 0x06B6D4, LV_SYMBOL_PLAY, "BREAKOUT", "Best: 0",
-                    HUB_PAGE_BREAKOUT, &s_card_sub_breakout);
-    create_app_card(scr, 10,  156, 0x10B981, LV_SYMBOL_LOOP, "SNAKE",    "Best: 0",
-                    HUB_PAGE_SNAKE, &s_card_sub_snake);
-    create_app_card(scr, 124, 156, 0x8B5CF6, LV_SYMBOL_SETTINGS, "TOOLS", "SD & Sys",
+    /* 2x2 Hardcore Showcase Cards */
+    create_app_card(scr, 10,  46, 0x06B6D4, "3D", "3D MAZE", "Best: Lv.1",
+                    HUB_PAGE_MAZE3D, &s_card_sub_maze);
+    create_app_card(scr, 124, 46, 0xF43F5E, LV_SYMBOL_CHARGE, "SHOOTER", "Best: 0",
+                    HUB_PAGE_SHOOTER, &s_card_sub_shooter);
+    create_app_card(scr, 10,  156, 0xA855F7, "FX", "3D & FX", "Mesh / Orbit",
+                    HUB_PAGE_SANDBOX, NULL);
+    create_app_card(scr, 124, 156, 0x10B981, LV_SYMBOL_SETTINGS, "TOOLS", "SD & Sys",
                     HUB_PAGE_TOOLS, NULL);
 
     /* Bottom Quick Backlight Bar */
